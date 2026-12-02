@@ -44,10 +44,7 @@ The panel is not capped at a fixed size. It grows as companies meet the rule.
 and Microsoft AI. Reference labs are reported separately and are never ranked against
 startups.
 
-**Time range and limitation:** the data loaded so far starts on Nov 4, 2026 (about 19
-days). Z-scores therefore use a short history, and the results should be read as an early
-working version. The target is at least 12 months of history, so that rolling windows and
-seasonal patterns have enough data to test against. A historical backfill is the next step.
+**Time range and limitation:** the data runs from Nov 4, 2026 through Dec 1, 2026 (about 28 days). Z-scores therefore use a short history, and the results should be read as an early working version. The target is at least 12 months of history, so that rolling windows and seasonal patterns have enough data to test against. A historical backfill is the next step.
 
 The company list lives in `seeds/ai_companies.csv`, which is versioned so every change
 is auditable.
@@ -173,17 +170,11 @@ download data or connect to Airflow or Databricks.
 
 ## After December 1, 2026: the EC2 server is stopped
 
-**Why.** Hourly ingestion runs on an AWS EC2 server that costs about $2 a day. The project
-runs on AWS credits, and the server is stopped on December 1, 2026 so the project does not
-keep running on personal money.
+**Why.** Hourly ingestion runs on an AWS EC2 server that costs about $2 a day. The project runs on AWS credits, and the server is stopped on December 1, 2026 so the project does not keep running on personal money.
 
-**What still works.** Everything loaded up to December 1 stays in place: the hourly files
-in S3, the bronze, silver and gold tables in Databricks, and the dashboard. The dbt models
-and tests run on the stored data. The dashboard shows data up to the last day loaded, and
-it does not add new hours after December 1.
+**What stopped.** The EC2 server and the Airflow ingest were stopped on December 1, 2026 at 9:10 PM Pacific (05:10 UTC, December 2). New hours are no longer downloaded from Wikimedia, so the daily Databricks load adds no new data.
 
-**What stops.** New hours are no longer downloaded from Wikimedia, so the Airflow DAG and
-the daily Databricks load do not add new data.
+**What still works.** Everything loaded through Dec 1, 2026 stays in place: the hourly files in S3, the bronze, silver and gold tables in Databricks, and both dashboards. The dbt models and tests run on the stored data. The dashboards show Dec 1 as the latest full day.
 
 **How to use the project after December 1:**
 
@@ -216,6 +207,41 @@ the daily Databricks load do not add new data.
 3. Minimum-volume threshold: decided not to add one for now. Quiet articles are scored as they are.
 4. Confirm that the EC2 server can download a Wikimedia file.
 
+## Keeping the data fresh: monitoring and alerts
+
+The pipeline loads data in stages, and each stage can fail without anyone noticing. Without alerts, a failure shows up only as stale numbers on the dashboard. This section lists what should be set up so failures are caught before they reach the dashboard.
+
+**Status:** none of these alerts are configured yet. The steps below describe the intended setup.
+
+### What can fail, and where
+
+1. **Airflow ingest** (`pageviews_hourly_ingest`): a sensor waits for each hour's Wikimedia file. If Wikimedia has not published the file in time, the sensor gives up and that hour is skipped. Skipped hours are not retried automatically.
+2. **Databricks load** (`bronze_incremental_load`): loads new hours from S3 into the bronze table, then runs dbt. A run can succeed even when it loads no new data.
+3. **Dashboard**: shows the latest full day. It does not show when the data is stale.
+
+### Recommended alerts
+
+- **Airflow failure email:** send an email when a DAG run fails. Requires SMTP settings on the Airflow server and `email_on_failure` on the DAG.
+- **Databricks job failure email:** add an email notification on failure to `bronze_incremental_load`.
+- **Freshness alert:** a Databricks SQL alert that emails when the newest bronze day is more than 2 days old:
+
+  ```sql
+  SELECT DATEDIFF(CURRENT_DATE(), MAX(dt)) AS days_stale FROM pageviews_bronze
+  ```
+
+  Alert when `days_stale > 2`.
+
+### Recovering a missed hour
+
+1. Check that the Wikimedia file for the missed hour exists.
+2. In Airflow, clear the failed tasks for that run (choose "Clear only failed tasks").
+3. Confirm the hour folder appears in S3.
+4. Run `bronze_incremental_load` again. It loads only new hours, so re-running it is safe.
+
+### After the server is stopped
+
+When EC2 is stopped, no new hours arrive, so the freshness alert will fire every day. Pause or adjust it while the project is stopped.
+
 ## Known limitations
 
 - **Automated traffic:** the hourly files don't separate people from bots and crawlers,
@@ -229,3 +255,4 @@ the daily Databricks load do not add new data.
   on small changes. No minimum-volume rule is applied yet.
 - **Titles and redirects:** renamed articles split their traffic. Titles are pinned in
   the seed file, and changes are recorded there.
+- **No alerts yet:** pipeline failures are not emailed. See "Keeping the data fresh" for the intended setup.
